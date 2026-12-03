@@ -31,7 +31,9 @@ export function rateLimit(options: { windowMs?: number; max?: number; message?: 
     // Express only consults forwarding headers when `trust proxy` is explicitly
     // configured. Reading X-Forwarded-For directly lets clients evade limits.
     const ip = req.ip || req.socket.remoteAddress || "unknown";
-    const routePattern = typeof req.route?.path === "string" ? req.route.path : req.path;
+    // Router middleware runs before Express chooses a route. Use one shared
+    // bucket there; raw resource IDs would create unlimited fresh allowances.
+    const routePattern = typeof req.route?.path === "string" ? req.route.path : '*';
     const key = `${ip}|${req.method} ${req.baseUrl}${routePattern}`;
     const now = Date.now();
 
