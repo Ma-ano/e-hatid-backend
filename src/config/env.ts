@@ -3,23 +3,28 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const projectRoot = path.resolve(backendRoot, "..");
+const runtimeMode = process.env.NODE_ENV ?? "development";
 const requestedEnvFile = process.env.EHATID_ENV_FILE?.trim();
 const requestedEnvPath = requestedEnvFile
   ? (path.isAbsolute(requestedEnvFile) ? requestedEnvFile : path.resolve(backendRoot, requestedEnvFile))
   : "";
 
 dotenv.config({
-  // Local overrides are intentionally first because dotenv never replaces an
-  // already-defined key. Hosted environment variables still have top priority.
-  path: requestedEnvPath ? [requestedEnvPath] : [
-    path.join(backendRoot, ".env.local"),
-    path.join(backendRoot, ".env"),
-    path.join(projectRoot, ".env.local"),
-    path.join(projectRoot, ".env"),
-    path.join(projectRoot, "atlas-credentials.env"),
-  ],
+  path: requestedEnvPath || path.join(backendRoot,
+    runtimeMode === "production" ? ".env.production" : runtimeMode === "test" ? ".env.test" : ".env.local"),
+  quiet: true,
 });
+
+if (runtimeMode !== "production") {
+  process.env.NODE_ENV = runtimeMode;
+  process.env.MONGODB_URI ??= "mongodb://127.0.0.1:27017";
+  process.env.MONGODB_DATABASE ??= runtimeMode === "test" ? "rider_app_test" : "rider_app_local";
+  const expectedDatabase = runtimeMode === "test" ? "rider_app_test" : "rider_app_local";
+  if (!/^mongodb:\/\/(localhost|127\.0\.0\.1)(:27017)?\/?$/.test(process.env.MONGODB_URI) ||
+      process.env.MONGODB_DATABASE !== expectedDatabase) {
+    throw new Error(`Local/test execution requires loopback MongoDB and database ${expectedDatabase}`);
+  }
+}
 
 function readString(name: string, fallback?: string): string {
   const value = process.env[name];
@@ -92,6 +97,7 @@ export const env = {
 
   // Geo service (delivery distance / fee)
   geoServiceUrl: readString("GEO_SERVICE_URL", "http://localhost:8000"),
+  geoApiKey: readString('GEO_API_KEY', ''),
   geoDistanceTimeoutMs: readNumber("GEO_DISTANCE_TIMEOUT_MS", 3000),
   googleGeocodingApiKey: readString("GOOGLE_GEOCODING_API_KEY", ""),
   geocodingTimeoutMs: readNumber("GEOCODING_TIMEOUT_MS", 5000),
@@ -115,6 +121,7 @@ export const env = {
 } as const;
 
 if (env.isProduction) {
+  if (env.geoApiKey.length < 32) throw new Error('GEO_API_KEY must be at least 32 characters in production');
   if (env.mongodbUri === "") {
     throw new Error("Missing required production environment variable: MONGODB_URI");
   }

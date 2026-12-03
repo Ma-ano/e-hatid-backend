@@ -12,12 +12,24 @@ import { errorHandler, notFoundHandler } from "./middlewares/errorHandler.js";
 import { env } from "./config/env.js";
 import { rejectUnsafeBody } from "./middlewares/requestValidation.js";
 import { seoRouter } from "./routes/seo.js";
+import { randomUUID } from 'node:crypto';
 
 export function createApp(): express.Express {
   const app = express();
 
   app.disable("x-powered-by");
   app.set("query parser", "simple");
+  app.use((req,res,next) => {
+    const requestId = randomUUID();
+    const started = performance.now();
+    res.setHeader('X-Request-ID', requestId);
+    res.on('finish', () => {
+      if (env.nodeEnv === 'test' || req.path.startsWith('/api/health')) return;
+      console.log(JSON.stringify({event:'http',requestId,method:req.method,
+        route:req.route?.path ?? 'unmatched',status:res.statusCode,durationMs:Math.round(performance.now()-started)}));
+    });
+    next();
+  });
   if (env.trustProxyHops > 0) {
     app.set("trust proxy", env.trustProxyHops);
   }
@@ -35,7 +47,7 @@ export function createApp(): express.Express {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, Authorization, x-csrf-token",
+      "Content-Type, Authorization, x-csrf-token, x-idempotency-key",
     );
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
     if (_req.method === "OPTIONS") {

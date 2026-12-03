@@ -4,8 +4,10 @@ import { HttpError } from "../middlewares/errorHandler.js";
 import { StallModel } from "../models/stall.js";
 import { logAudit } from "../services/auditLogService.js";
 import { getDbUser } from "../middlewares/auth.js";
+import { validatePsgcSelection } from '../services/psgcSelection.js';
 
 interface StallInput {
+  psgc?: unknown;
   name?: unknown;
   description?: unknown;
   image?: unknown;
@@ -217,6 +219,7 @@ export async function createStall(req: Request, res: Response): Promise<void> {
   }
 
   const stall = await StallModel.create({
+    psgc: await validatePsgcSelection(body.psgc),
     name: body.name.trim(),
     description: str(body.description),
     image: str(body.image),
@@ -261,6 +264,8 @@ export async function updateStall(req: Request, res: Response): Promise<void> {
 
   const body = req.body as StallInput;
   const update: Record<string, unknown> = {};
+  if ('psgc' in body) update.psgc = await validatePsgcSelection(body.psgc);
+  else if (hasStructuredAddress(body) || 'address' in body) update.psgc = null;
   const nextLatitude = "latitude" in body ? coordinate(body.latitude, "latitude") : stall.latitude ?? null;
   const nextLongitude = "longitude" in body ? coordinate(body.longitude, "longitude") : stall.longitude ?? null;
   if ((nextLatitude === null) !== (nextLongitude === null)) {

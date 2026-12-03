@@ -1,6 +1,7 @@
 import { OrderModel } from "../models/order.js";
 import { env } from "../config/env.js";
 import { pushNotification } from "./notificationService.js";
+import mongoose from 'mongoose';
 
 /**
  * Auto-cancel orders that have stayed in `pending` beyond the configured TTL.
@@ -13,7 +14,8 @@ export async function sweepExpiredPendingOrders(): Promise<number> {
   // Claim one pending order at a time with a conditional update. This makes
   // multiple app instances safe and gives us the exact records to notify.
   while (cancelled < 500) {
-    const order = await OrderModel.findOneAndUpdate(
+    const order = await mongoose.connection.transaction(async session => {
+      const claimed = await OrderModel.findOneAndUpdate(
       { status: "pending", createdAt: { $lt: cutoff } },
       {
         $set: {
@@ -21,23 +23,21 @@ export async function sweepExpiredPendingOrders(): Promise<number> {
           cancelledReason: `Auto-cancelled: not accepted within ${env.orderAutoCancelMinutes} minutes`,
         },
       },
-      { new: true, sort: { createdAt: 1 } },
+      { returnDocument: 'after', sort: { createdAt: 1 }, session },
     )
       .select("_id userId")
       .lean();
-    if (!order) break;
-
-    cancelled += 1;
-    try {
+      if (!claimed) return null;
       await pushNotification(
-        { userId: order.userId },
+        { userId: claimed.userId },
         "Your order was auto-cancelled because the vendor did not accept it in time.",
         "warning",
-        String(order._id),
+        String(claimed._id), undefined, session,
       );
-    } catch (err) {
-      console.warn("[orders] auto-cancel notification failed:", err);
-    }
+      return claimed;
+    }, {readPreference:'primary',writeConcern:{w:'majority'},maxCommitTimeMS:10000});
+    if (!order) break;
+    cancelled += 1;
   }
 
   return cancelled;

@@ -1,15 +1,13 @@
 import type { Request, Response } from "express";
-import { isValidObjectId } from "mongoose";
+import mongoose, { isValidObjectId } from "mongoose";
 import { HttpError } from "../middlewares/errorHandler.js";
 import { OrderModel, type OrderStatus } from "../models/order.js";
 import { StallModel } from "../models/stall.js";
 import { UserModel } from "../models/user.js";
 import { estimateDeliveryFee, estimateDeliveryWindow } from "../services/deliveryFeeService.js";
 import {
-  releasePromoUse,
   reservePromoUse,
   validatePromo,
-  type PromoReservation,
 } from "../services/promoService.js";
 import { pushNotification } from "../services/notificationService.js";
 import { logAudit } from "../services/auditLogService.js";
@@ -362,17 +360,7 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
   // recomputed server-side; the client-supplied amount is never trusted.
   let discount = 0;
   let promoCode = "";
-  let appliedPromo: Parameters<typeof reservePromoUse>[0] | null = null;
   const rawPromo = body.promoCode;
-  if (typeof rawPromo === "string" && rawPromo.trim() !== "") {
-    const promo = await validatePromo(
-      { code: rawPromo, subtotal, stallId: String(stall._id), userId: user.sub },
-      deliveryFee,
-    );
-    discount = promo.discount;
-    promoCode = promo.promo.code;
-    appliedPromo = promo.promo;
-  }
 
   // Payment method is validated server-side. E-Hatid currently supports COD only;
   // any other value is rejected so unsupported methods can never be recorded.
@@ -383,10 +371,6 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
 
   // Idempotency: if the client retries a request (e.g. after a dropped response),
   // serve the same order instead of creating a duplicate.
-  let promoReservation: PromoReservation | null = null;
-  if (appliedPromo) {
-    promoReservation = await reservePromoUse(appliedPromo, user.sub);
-  }
 
   // Snapshot preparation + route-based rider travel so the order ETA remains
   // explainable even if the vendor changes preparation settings later.
@@ -394,7 +378,14 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
 
   let order;
   try {
-    order = await OrderModel.create({
+    order = await mongoose.connection.transaction(async (session) => {
+      if (typeof rawPromo === 'string' && rawPromo.trim()) {
+        const promo = await validatePromo({code:rawPromo, subtotal, stallId:String(stall._id), userId:user.sub}, deliveryFee, session);
+        discount = promo.discount;
+        promoCode = promo.promo.code;
+        await reservePromoUse(promo.promo, user.sub, session);
+      }
+      const created = new OrderModel({
       userId: user.sub,
       stallId: String(stall._id),
       vendorId: stall.vendorId,
@@ -427,37 +418,26 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
       status: "pending",
       idempotencyKey,
       idempotencyFingerprint: requestFingerprint,
-    });
+      });
+      await created.save({session});
+      if (stall.vendorId) {
+        await pushNotification({vendorId:String(stall.vendorId)},
+          `New order #${String(created._id).slice(-6).toUpperCase()} from ${orderUser.name || 'a customer'}`,
+          'info', String(created._id), undefined, session);
+      }
+      return created;
+    }, {readPreference:'primary', writeConcern:{w:'majority'}, maxCommitTimeMS:10000});
   } catch (err) {
-    if (promoReservation) {
-      await releasePromoUse(promoReservation)
-        .catch((rollbackError) => console.error("[promos] reservation rollback failed:", rollbackError));
+    // A concurrent retry may have committed while this transaction aborted.
+    const replay = await OrderModel.findOne({userId:user.sub,idempotencyKey}).select('+idempotencyFingerprint').lean();
+    if (replay && (!replay.idempotencyFingerprint || replay.idempotencyFingerprint === requestFingerprint)) {
+      res.status(200).json({data:withoutInternalFields(replay),message:'Order already exists for this request'});
+      return;
     }
     if (typeof err === "object" && err !== null && (err as { code?: number }).code === 11000) {
-      const racedOrder = await OrderModel.findOne({ userId: user.sub, idempotencyKey })
-        .select("+idempotencyFingerprint")
-        .lean();
-      if (racedOrder && (!racedOrder.idempotencyFingerprint || racedOrder.idempotencyFingerprint === requestFingerprint)) {
-        res.status(200).json({ data: withoutInternalFields(racedOrder), message: "Order already exists for this request" });
-        return;
-      }
       throw new HttpError(409, "This idempotency key was already used for a different order");
     }
     throw err;
-  }
-
-  // Notify vendor of a new incoming order.
-  if (stall.vendorId) {
-    try {
-      await pushNotification(
-        { vendorId: String(stall.vendorId) },
-        `New order #${String(order._id).slice(-6).toUpperCase()} from ${orderUser.name || "a customer"}`,
-        "info",
-        String(order._id),
-      );
-    } catch (err) {
-      console.warn("[orders] vendor notification failed:", err);
-    }
   }
 
   res.status(201).json({ data: withoutInternalFields(order.toObject()) });
@@ -667,7 +647,18 @@ export async function updateOrderStatus(req: Request, res: Response): Promise<vo
   if (actor === "rider-claim") {
     claimFilter.riderId = { $in: [null, ""] };
   }
-  const updated = await OrderModel.findOneAndUpdate(claimFilter, { $set: update }, { new: true }).lean();
+  const updated = await mongoose.connection.transaction(async (session) => {
+    const changed = await OrderModel.findOneAndUpdate(claimFilter, { $set: update }, { returnDocument: 'after', session }).lean();
+    if (!changed) return null;
+    const shortId = String(id).slice(-6).toUpperCase();
+    if (['accepted', 'ready', 'ready_for_pickup', 'delivered', 'rejected', 'cancelled', 'delivering'].includes(next)) {
+      const recipient = next === 'cancelled' && actor === 'customer'
+        ? {vendorId:order.vendorId ?? null} : {userId:order.userId};
+      const message = next === 'delivering' ? `Your order ${shortId} is on the way!` : `Order ${shortId} is now ${next}`;
+      await pushNotification(recipient, message, next === 'cancelled' || next === 'rejected' ? 'warning' : 'info', String(id), undefined, session);
+    }
+    return changed;
+  }, {readPreference:'primary',writeConcern:{w:'majority'},maxCommitTimeMS:10000});
   if (!updated) {
     throw new HttpError(409, "This order was just updated by someone else. Please refresh and try again.");
   }
@@ -684,24 +675,6 @@ export async function updateOrderStatus(req: Request, res: Response): Promise<vo
       cancelledReason: typeof cancelledReason === "string" ? cancelledReason : "",
     },
   });
-
-  // Push role-scoped notifications for the other party.
-  const shortId = String(id).slice(-6).toUpperCase();
-  try {
-    if (next === "accepted" || next === "ready") {
-      await pushNotification({ userId: order.userId }, `Your order ${shortId} is now ${next}`, "success", String(id));
-    } else if (next === "delivering") {
-      await pushNotification({ userId: order.userId }, `Your order ${shortId} is on the way!`, "info", String(id));
-    } else if (next === "delivered") {
-      await pushNotification({ userId: order.userId }, `Your order ${shortId} was delivered`, "success", String(id));
-    } else if (next === "cancelled" && actor === "customer") {
-      await pushNotification({ vendorId: order.vendorId ?? null }, `Order ${shortId} was cancelled by the customer`, "warning", String(id));
-    } else if (next === "cancelled" || next === "rejected") {
-      await pushNotification({ userId: order.userId }, `Your order ${shortId} was ${next}`, "warning", String(id));
-    }
-  } catch (err) {
-    console.warn("[orders] notification push failed:", err);
-  }
 
   // Emit real-time socket event for live tracking.
   try {

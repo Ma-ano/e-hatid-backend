@@ -7,7 +7,7 @@ import { env } from "./env.js";
 export async function connectToDatabase(): Promise<void> {
   if (env.mongodbUri === "") {
     throw new Error(
-      "MONGODB_URI is not set. Copy .env.example to .env and provide a MongoDB connection string.",
+      "MONGODB_URI is not set. Configure the environment for the selected runtime mode.",
     );
   }
 
@@ -21,6 +21,7 @@ export async function connectToDatabase(): Promise<void> {
 
   await mongoose.connect(env.mongodbUri, {
     dbName: env.mongodbDatabase,
+    autoIndex: !env.isProduction,
     serverSelectionTimeoutMS: 10_000,
   });
 

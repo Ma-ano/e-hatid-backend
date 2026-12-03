@@ -29,6 +29,16 @@ after(async () => {
   });
 });
 
+test('browser preflight permits checkout idempotency header', async () => {
+  const response = await fetch(`${baseUrl}/api/orders`, {method:'OPTIONS',headers:{
+    Origin:'http://localhost:5173',
+    'Access-Control-Request-Method':'POST',
+    'Access-Control-Request-Headers':'content-type,x-csrf-token,x-idempotency-key',
+  }});
+  assert.equal(response.status,204);
+  assert.match(response.headers.get('access-control-allow-headers') ?? '', /x-idempotency-key/i);
+});
+
 test("delivery ETA combines vendor preparation with route-based rider travel", () => {
   const estimate = estimateDeliveryWindow(5, { prepTimeMin: 15, prepTimeMax: 25 });
   assert.deepEqual(estimate, {

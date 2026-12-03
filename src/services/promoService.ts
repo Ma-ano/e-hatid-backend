@@ -2,6 +2,7 @@ import { HttpError } from "../middlewares/errorHandler.js";
 import { OrderModel } from "../models/order.js";
 import { PromoModel, type Promo, type PromoType } from "../models/promo.js";
 import { PromoRedemptionModel } from "../models/promoRedemption.js";
+import type { ClientSession } from "mongoose";
 
 export interface PromoContext {
   code: string;
@@ -57,15 +58,15 @@ function isInWindow(promo: Promo): boolean {
   return true;
 }
 
-export async function findQualifiedPromo(ctx: PromoContext): Promise<StoredPromo | null> {
+export async function findQualifiedPromo(ctx: PromoContext, session: ClientSession | null = null): Promise<StoredPromo | null> {
   const code = ctx.code.trim().toUpperCase();
   if (!code) return null;
-  const promo = await PromoModel.findOne({ code }).lean();
+  const promo = await PromoModel.findOne({ code }).session(session).lean();
   return promo as StoredPromo | null;
 }
 
-export async function validatePromo(ctx: PromoContext, deliveryFee = 0): Promise<PromoResult> {
-  const promo = await findQualifiedPromo(ctx);
+export async function validatePromo(ctx: PromoContext, deliveryFee = 0, session: ClientSession | null = null): Promise<PromoResult> {
+  const promo = await findQualifiedPromo(ctx, session);
   if (!promo) throw new HttpError(400, "Invalid promo code");
 
   if (promo.active !== true) throw new HttpError(400, "This promo code is inactive");
@@ -82,7 +83,7 @@ export async function validatePromo(ctx: PromoContext, deliveryFee = 0): Promise
   const perUserLimit = promo.perUserLimit ?? 1;
   if (perUserLimit > 0) {
     const code = promo.code;
-    const used = await OrderModel.countDocuments({ userId: ctx.userId, promoCode: code });
+    const used = await OrderModel.countDocuments({ userId: ctx.userId, promoCode: code }).session(session);
     if (used >= perUserLimit) {
       throw new HttpError(400, "You have already used this promo code");
     }
@@ -91,53 +92,16 @@ export async function validatePromo(ctx: PromoContext, deliveryFee = 0): Promise
   return { promo, type: promo.type, discount: discountFor(promo, ctx.subtotal, deliveryFee) };
 }
 
-export interface PromoReservation {
-  promoId: string;
-  userId: string;
-  reservedForUser: boolean;
-}
-
-/** Atomically reserve global and per-user promo capacity before creating an order. */
+/** Must share the order transaction: aborting rolls back both usage counters. */
 export async function reservePromoUse(
   promo: StoredPromo,
   userId: string,
-): Promise<PromoReservation> {
+  session: ClientSession,
+): Promise<void> {
   const promoId = String(promo._id);
   const perUserLimit = promo.perUserLimit ?? 1;
-  let reservedForUser = false;
-
-  if (perUserLimit > 0) {
-    const existingCounter = await PromoRedemptionModel.findOneAndUpdate(
-      { promoId, userId, count: { $lt: perUserLimit } },
-      { $inc: { count: 1 } },
-      { new: true },
-    ).lean();
-
-    if (existingCounter) {
-      reservedForUser = true;
-    } else {
-      const historicalCount = await OrderModel.countDocuments({ userId, promoCode: promo.code });
-      if (historicalCount >= perUserLimit) {
-        throw new HttpError(409, "You have already used this promo code");
-      }
-      try {
-        await PromoRedemptionModel.create({ promoId, userId, count: historicalCount + 1 });
-        reservedForUser = true;
-      } catch (err) {
-        if (!(typeof err === "object" && err !== null && (err as { code?: number }).code === 11000)) {
-          throw err;
-        }
-        const racedCounter = await PromoRedemptionModel.findOneAndUpdate(
-          { promoId, userId, count: { $lt: perUserLimit } },
-          { $inc: { count: 1 } },
-          { new: true },
-        ).lean();
-        if (!racedCounter) throw new HttpError(409, "You have already used this promo code");
-        reservedForUser = true;
-      }
-    }
-  }
-
+  // Write the shared promo first. Concurrent transactions conflict here and
+  // retry with a fresh snapshot before inspecting per-user counts.
   const globalReservation = await PromoModel.updateOne(
     {
       _id: promo._id,
@@ -148,30 +112,18 @@ export async function reservePromoUse(
       ],
     },
     { $inc: { usedCount: 1 } },
+    { session },
   );
   if (globalReservation.modifiedCount !== 1) {
-    if (reservedForUser) {
-      await PromoRedemptionModel.updateOne(
-        { promoId, userId, count: { $gt: 0 } },
-        { $inc: { count: -1 } },
-      );
-    }
     throw new HttpError(409, "This promo code has just reached its usage limit");
   }
-
-  return { promoId, userId, reservedForUser };
-}
-
-/** Release a reservation when order creation fails before it commits. */
-export async function releasePromoUse(reservation: PromoReservation): Promise<void> {
-  await PromoModel.updateOne(
-    { _id: reservation.promoId, usedCount: { $gt: 0 } },
-    { $inc: { usedCount: -1 } },
-  );
-  if (reservation.reservedForUser) {
+  if (perUserLimit > 0) {
+    const counter = await PromoRedemptionModel.findOne({ promoId, userId }).session(session).lean();
+    const historicalCount = await OrderModel.countDocuments({ userId, promoCode: promo.code }).session(session);
+    const count = Math.max(counter?.count ?? 0, historicalCount);
+    if (count >= perUserLimit) throw new HttpError(409, "You have already used this promo code");
     await PromoRedemptionModel.updateOne(
-      { promoId: reservation.promoId, userId: reservation.userId, count: { $gt: 0 } },
-      { $inc: { count: -1 } },
+      { promoId, userId }, { $set: { count: count + 1 } }, { upsert: true, session },
     );
   }
 }

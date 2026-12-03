@@ -1,4 +1,5 @@
 import { Schema, model, type InferSchemaType } from "mongoose";
+import { psgcSelectionSchema } from '../services/psgcSelection.js';
 
 export const ROLES = ["customer", "rider", "vendor", "admin"] as const;
 export type Role = (typeof ROLES)[number];
@@ -36,6 +37,14 @@ const userSchema = new Schema(
             id: { type: String, required: true },
             label: { type: String, default: "" },
             fullAddress: { type: String, default: "" },
+            fields: {
+              type: new Schema({
+                psgc: { type: psgcSelectionSchema, default: undefined },
+                houseNo: String, building: String, street: String, barangay: String,
+                city: String, province: String, zipCode: String, landmark: String,
+              }, { _id: false }),
+              default: undefined,
+            },
             location: {
               type: new Schema(
                 {

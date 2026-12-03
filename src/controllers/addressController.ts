@@ -2,6 +2,8 @@ import type { Request, Response } from "express";
 import { HttpError } from "../middlewares/errorHandler.js";
 import { UserModel } from "../models/user.js";
 import { randomUUID } from "node:crypto";
+import { validatePsgcSelection } from '../services/psgcSelection.js';
+import { parseAddressFields, formatAddress, type AddressFields } from '../services/addressFields.js';
 
 interface AuthUser {
   sub: string;
@@ -25,6 +27,7 @@ interface AddressEntry {
   id: string;
   label?: string;
   fullAddress: string;
+  fields?: AddressFields | undefined;
   location?: GeoJsonPoint | null;
   deliveryInstructions?: string;
   isDefault: boolean;
@@ -86,7 +89,9 @@ export async function createAddress(req: Request, res: Response): Promise<void> 
 
   const body = (req.body ?? {}) as Record<string, unknown>;
 
-  const fullAddress = typeof body.fullAddress === "string" ? body.fullAddress.trim() : "";
+  const fields = parseAddressFields(body.fields);
+  if (fields?.psgc) await validatePsgcSelection(fields.psgc);
+  const fullAddress = fields ? formatAddress(fields) : typeof body.fullAddress === "string" ? body.fullAddress.trim() : "";
   if (!fullAddress) {
     throw new HttpError(400, "Please enter your complete delivery address.");
   }
@@ -106,6 +111,7 @@ export async function createAddress(req: Request, res: Response): Promise<void> 
     id: newAddressId(),
     label: typeof body.label === "string" ? body.label.trim().slice(0, 60) : "",
     fullAddress,
+    ...(fields ? { fields } : {}),
     location: location ?? null,
     deliveryInstructions,
     isDefault: wantsDefault,
@@ -134,10 +140,10 @@ export async function createAddress(req: Request, res: Response): Promise<void> 
                     ],
                   },
                   [
-                    {
-                      ...entry,
-                      isDefault: { $or: [wantsDefault, { $eq: [{ $size: "$$current" }, 0] }] },
-                    },
+                    { $mergeObjects: [
+                      { $literal: entry },
+                      { isDefault: { $or: [wantsDefault, { $eq: [{ $size: "$$current" }, 0] }] } },
+                    ] },
                   ],
                 ],
               },
@@ -181,7 +187,9 @@ export async function updateAddress(req: Request, res: Response): Promise<void> 
 
   const body = (req.body ?? {}) as Record<string, unknown>;
 
-  const fullAddress =
+  const fields = parseAddressFields(body.fields);
+  if (fields?.psgc) await validatePsgcSelection(fields.psgc);
+  const fullAddress = fields ? formatAddress(fields) :
     typeof body.fullAddress === "string" ? body.fullAddress.trim() : current.fullAddress;
   if (!fullAddress) {
     throw new HttpError(400, "Please enter your complete delivery address.");
@@ -193,7 +201,7 @@ export async function updateAddress(req: Request, res: Response): Promise<void> 
   let location: GeoJsonPoint | null;
   try {
     location =
-      "location" in body ? (parseLocation(body) ?? null) : (current.location ?? null);
+      "location" in body ? (parseLocation(body) ?? null) : fullAddress !== current.fullAddress ? null : (current.location ?? null);
   } catch {
     throw new HttpError(
       400,
@@ -216,6 +224,7 @@ export async function updateAddress(req: Request, res: Response): Promise<void> 
     id: addrId,
     label: typeof body.label === "string" ? body.label.trim().slice(0, 60) : (current.label ?? ""),
     fullAddress,
+    fields: fields ?? (fullAddress === current.fullAddress ? current.fields : undefined),
     location,
     deliveryInstructions,
     isDefault: current.isDefault, // default changes go through setDefaultAddress

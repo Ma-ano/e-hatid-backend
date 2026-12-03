@@ -7,7 +7,12 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/tests/*.test.js",
+    "test": "npm run build && node scripts/unit-tests.mjs",
+    "test:local": "npm run build && node scripts/local-smoke.mjs",
+    "test:concurrency": "npm run build && node scripts/local-concurrency.mjs",
+    "indexes:ensure": "node dist/scripts/ensureIndexes.js",
+    "db:local:init": "npm run build && node scripts/local-mongo-init.mjs",
+    "test:backup": "npm run build && node scripts/local-backup-check.mjs",
     "seed": "tsx src/scripts/seed.ts",
     "psgc:validate": "tsx src/scripts/syncPsgc.ts --dry-run",
     "psgc:sync": "tsx src/scripts/syncPsgc.ts",
@@ -24,7 +29,7 @@
     "jsonwebtoken": "^9.0.3",
     "mongodb": "^7.6.0",
     "mongoose": "^9.9.2",
-    "nodemailer": "^9.0.5",
+    "nodemailer": "^10.6.3",
     "socket.io": "^4.8.3"
   },
   "devDependencies": {
@@ -38,6 +43,7 @@
     "typescript": "^7.0.2"
   },
   "overrides": {
-    "qs": "6.16.0"
+    "qs": "^6.17.1",
+    "ws": "^8.23.1"
   }
 }

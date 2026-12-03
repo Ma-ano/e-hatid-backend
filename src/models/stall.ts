@@ -71,6 +71,7 @@ const stallSchema = new Schema(
     addressBlockLot: { type: String, default: "" },
     addressStreet: { type: String, default: "" },
     addressBarangay: { type: String, default: "" },
+    psgc: { type: psgcSelectionSchema, default: null },
     addressCity: { type: String, default: "" },
     addressProvince: { type: String, default: "" },
     addressPostalCode: { type: String, default: "" },
@@ -87,3 +88,4 @@ export type Stall = InferSchemaType<typeof stallSchema>;
 export type MenuItem = InferSchemaType<typeof menuItemSchema>;
 
 export const StallModel = model("Stall", stallSchema);
+import { psgcSelectionSchema } from '../services/psgcSelection.js';

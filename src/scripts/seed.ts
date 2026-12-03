@@ -468,6 +468,9 @@ const VENDORS: Array<{ email: string; name: string }> = [
 ];
 
 async function seed(): Promise<void> {
+  if (env.isProduction || !["rider_app_local", "rider_app_test"].includes(env.mongodbDatabase)) {
+    throw new Error("Demo reset is restricted to local and test databases");
+  }
   await connectToDatabase();
   console.log("Resetting database...");
 

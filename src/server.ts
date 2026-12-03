@@ -14,13 +14,18 @@ async function start(): Promise<void> {
     console.log(`[server] listening on http://localhost:${env.port} (${env.nodeEnv})`);
   });
 
-  initSocket(server);
+  const io = initSocket(server);
   console.log(`[socket] initialized`);
 
+  let stopping = false;
   function shutdown(signal: string): void {
+    if (stopping) return;
+    stopping = true;
     console.log(`[server] received ${signal}, shutting down`);
     stopOrderLifecycleSweep();
-    server.close(async () => {
+    const deadline = setTimeout(() => process.exit(1), 15000);
+    deadline.unref();
+    io.close(async () => {
       await disconnectFromDatabase();
       console.log("[server] closed");
       process.exit(0);

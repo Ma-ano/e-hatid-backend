@@ -96,7 +96,7 @@ async function distanceFromGeo(
   try {
     const resp = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(env.geoApiKey ? {'x-geo-api-key':env.geoApiKey} : {}) },
       body: JSON.stringify({
         origin: { lat: pickupLat, lon: pickupLng },
         destination: { lat: dropLat, lon: dropLng },

@@ -13,6 +13,10 @@ function getTransporter(): Transporter | null {
       host: env.smtpHost,
       port: env.smtpPort,
       secure: env.smtpPort === 465,
+      requireTLS: env.isProduction && env.smtpPort !== 465,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
       auth:
         env.smtpUser && env.smtpPass
           ? { user: env.smtpUser, pass: env.smtpPass }
