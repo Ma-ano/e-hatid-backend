@@ -13,6 +13,7 @@
     "indexes:ensure": "node dist/scripts/ensureIndexes.js",
     "db:local:init": "npm run build && node scripts/local-mongo-init.mjs",
     "test:backup": "npm run build && node scripts/local-backup-check.mjs",
+    "env:prepare-production": "node scripts/prepare-production-env.mjs",
     "seed": "tsx src/scripts/seed.ts",
     "psgc:validate": "tsx src/scripts/syncPsgc.ts --dry-run",
     "psgc:sync": "tsx src/scripts/syncPsgc.ts",
